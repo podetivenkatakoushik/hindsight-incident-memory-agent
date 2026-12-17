@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Incident Response &amp; Runbook Memory Agent — Hindsight</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Cleaner Top Bar -->
+    <header class="topbar">
+      <div class="brand">
+        <h1>Incident Response &amp; Runbook Memory Agent</h1>
+        <p>Hindsight (<code>retain</code> · <code>recall</code> · <code>reflect</code>) + OpenAI-compatible LLM</p>
+      </div>
+      <div class="status-controls">
+        <span id="bank-pill" class="pill purple">Bank: loading...</span>
+        <span id="hindsight-pill" class="pill">Hindsight: checking...</span>
+        <span id="llm-pill" class="pill">LLM: checking...</span>
+        <button id="btn-seed" class="btn-success btn-sm" title="Load realistic historical incidents into Hindsight">Seed Demo History</button>
+        <button id="btn-reset" class="btn-danger btn-sm" title="Clear memory bank for a fresh cold-start demo">Reset / Fresh Bank</button>
+      </div>
+    </header>
+
+    <!-- Compact One-Line Status Strip -->
+    <div class="demo-strip">
+      <div class="demo-strip-flow">
+        <strong>Flow:</strong> Reset Bank → Cold Triage → Seed History → Re-Triage (Before vs. After) → Resolve (<code>retain</code>)
+      </div>
+      <div id="demo-status-text" class="muted">Ready</div>
+    </div>
+
+    <!-- Main Two-Column Workspace -->
+    <div class="main-grid">
+      <!-- Left Column: Compact Incident Input & Collapsible Resolution Drawer -->
+      <div>
+        <section class="card">
+          <h2 class="card-title">
+            1. Incident Triage
+            <span class="pill" id="incident-id-badge">NEW</span>
+          </h2>
+
+          <div class="scenario-bar">
+            <label for="scenario-select" class="muted" style="white-space: nowrap; font-weight: 600;">Preset:</label>
+            <select id="scenario-select" aria-label="Demo Incident Scenario"></select>
+          </div>
+
+          <form id="triage-form">
+            <div class="field">
+              <label for="inc-title">Incident Title</label>
+              <input id="inc-title" type="text" required placeholder="e.g., Checkout API 504 Spike During Promo" />
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="inc-service">Affected Service</label>
+                <input id="inc-service" type="text" required placeholder="checkout-api" />
+              </div>
+              <div class="field">
+                <label for="inc-severity">Severity</label>
+                <select id="inc-severity">
+                  <option value="SEV-1">SEV-1 (Critical)</option>
+                  <option value="SEV-2">SEV-2 (High)</option>
+                  <option value="SEV-3">SEV-3 (Medium)</option>
+                  <option value="SEV-4">SEV-4 (Low)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="inc-deploy">Deploy Tag</label>
+                <input id="inc-deploy" type="text" placeholder="checkout-api@v2.45.2" />
+              </div>
+              <div class="field">
+                <label for="inc-timestamp">Timestamp (UTC)</label>
+                <input id="inc-timestamp" type="text" placeholder="2026-12-17T12:30:00Z" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="inc-logs">Error Logs / Stack Trace</label>
+              <textarea id="inc-logs" class="log-textarea" rows="4" required placeholder="Paste stack trace, SQL/HTTP errors, or pod alerts..."></textarea>
+            </div>
+
+            <div class="field">
+              <label for="inc-context">Recent Context</label>
+              <textarea id="inc-context" rows="2" placeholder="Recent deploy, traffic spike, or attempted mitigation..."></textarea>
+            </div>
+
+            <button id="btn-triage" type="submit" class="btn-primary" style="width: 100%;">
+              Run Memory-Backed Triage
+            </button>
+          </form>
+        </section>
+
+        <!-- Collapsible Resolution & Learning Loop Drawer -->
+        <details id="resolve-drawer" class="card drawer">
+          <summary class="drawer-summary">
+            <span>2. Resolution &amp; Learning Loop</span>
+            <span class="pill ok">Hindsight retain</span>
+          </summary>
+
+          <p class="muted" style="margin: 0 0 10px;">
+            Persist root cause, failed attempts, and fix into Hindsight for future incidents.
+          </p>
+
+          <form id="resolve-form">
+            <div class="form-grid">
+              <div class="field">
+                <label for="res-id">Incident ID</label>
+                <input id="res-id" type="text" required placeholder="INC-..." />
+              </div>
+              <div class="field">
+                <label for="res-ttr">TTR (mins)</label>
+                <input id="res-ttr" type="number" min="0" value="24" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="res-root-cause">Confirmed Root Cause</label>
+              <textarea id="res-root-cause" rows="2" required placeholder="What actually caused the outage?"></textarea>
+            </div>
+
+            <div class="field">
+              <label for="res-fix">Applied Fix / Runbook Steps</label>
+              <textarea id="res-fix" rows="2" required placeholder="Exact config/rollback/hotfix that restored service..."></textarea>
+            </div>
+
+            <div class="field">
+              <label for="res-failed">Failed Attempts to Avoid (one per line)</label>
+              <textarea id="res-failed" rows="2" placeholder="e.g., Restarting pods caused thundering herd..."></textarea>
+            </div>
+
+            <div class="field">
+              <label for="res-note">Post-Mortem Takeaway</label>
+              <input id="res-note" type="text" placeholder="Short rule of thumb for future on-call engineers" />
+            </div>
+
+            <button id="btn-resolve" type="submit" class="btn-success" style="width: 100%;">
+              Mark Resolved &amp; Retain in Hindsight
+            </button>
+          </form>
+        </details>
+      </div>
+
+      <!-- Right Column: Scannable Diagnosis & Timeline -->
+      <div>
+        <section class="card" id="triage-output-card">
+          <div id="triage-empty" class="empty-state">
+            <h3 style="margin: 0 0 6px;">No Triage Run Yet</h3>
+            <p class="muted" style="margin: 0;">Select a preset on the left and click <strong>Run Memory-Backed Triage</strong> to compare a Stateless Baseline vs. Hindsight Memory.</p>
+          </div>
+
+          <div id="triage-results" class="hidden">
+            <div class="card-title">
+              <span>Diagnosis &amp; Memory Influence</span>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <span id="res-model-pill" class="pill purple">model</span>
+                <span id="res-memory-state-pill" class="pill">memory state</span>
+              </div>
+            </div>
+
+            <!-- Calm Compact Routing Notice -->
+            <div id="llm-warning-banner" class="routing-notice hidden">
+              <span class="pill">Routing</span>
+              <span id="llm-warning-text"></span>
+            </div>
+
+            <!-- Concise Before vs After Panel -->
+            <div class="compare-grid">
+              <div class="compare-box">
+                <div class="compare-header">
+                  <span>Before (Stateless)</span>
+                  <span id="stateless-score-badge" class="pill">0/100</span>
+                </div>
+                <ul id="stateless-bullets" class="takeaway-list"></ul>
+                <div class="score-bar-wrap"><div id="stateless-score-bar" class="score-bar-fill" style="width: 0%;"></div></div>
+              </div>
+
+              <div class="compare-box enriched">
+                <div class="compare-header">
+                  <span>After (Hindsight)</span>
+                  <span id="enriched-score-badge" class="pill ok">0/100</span>
+                </div>
+                <ul id="enriched-bullets" class="takeaway-list"></ul>
+                <div class="score-bar-wrap"><div id="enriched-score-bar" class="score-bar-fill" style="width: 0%;"></div></div>
+              </div>
+            </div>
+
+            <details id="recalled-details">
+              <summary id="recalled-summary-toggle">Inspect Recalled Memories &amp; Reflect Synthesis (0)</summary>
+              <div style="margin-top: 8px;">
+                <ul id="key-differences-list" class="diff-list muted" style="margin-bottom: 8px;"></ul>
+                <div class="compare-box" style="margin-bottom: 8px;">
+                  <div class="compare-header"><span>Hindsight Reflect Synthesis</span></div>
+                  <div id="reflect-synthesis-text" class="muted" style="white-space: pre-wrap;"></div>
+                </div>
+                <div id="recalled-memories-list"></div>
+              </div>
+            </details>
+
+            <!-- Pitfalls to Avoid -->
+            <div id="pitfalls-box" class="pitfall-box hidden">
+              <h4>Pitfalls &amp; Failed Fixes to Avoid</h4>
+              <ul id="pitfalls-list"></ul>
+            </div>
+
+            <!-- Compact Ranked Hypotheses -->
+            <div class="section-heading">Ranked Root-Cause Hypotheses</div>
+            <div id="hypotheses-list"></div>
+
+            <!-- Compact Remediation Checklist -->
+            <div class="section-heading">Remediation Checklist</div>
+            <div id="checklist-list"></div>
+          </div>
+        </section>
+
+        <!-- Memory Timeline / Replay View -->
+        <section class="card">
+          <div class="card-title">
+            <span>3. Memory Timeline &amp; Learning Replay</span>
+            <div style="display: flex; gap: 6px;">
+              <button id="btn-toggle-timeline" class="btn-secondary btn-sm hidden">Show all</button>
+              <button id="btn-refresh-timeline" class="btn-secondary btn-sm">Refresh</button>
+            </div>
+          </div>
+
+          <div class="metrics-row">
+            <div class="metric-box">
+              <div class="label">Retained Memories</div>
+              <div class="value" id="metric-retained">0</div>
+            </div>
+            <div class="metric-box">
+              <div class="label">Triage Runs</div>
+              <div class="value" id="metric-triages">0</div>
+            </div>
+            <div class="metric-box">
+              <div class="label">Avg Specificity Gain</div>
+              <div class="value" id="metric-gain">+0</div>
+            </div>
+          </div>
+
+          <div id="timeline-feed">
+            <div class="muted">Loading memory timeline...</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

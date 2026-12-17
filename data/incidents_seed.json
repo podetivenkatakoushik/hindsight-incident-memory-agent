@@ -1,0 +1,157 @@
+{
+  "dataset_name": "HackwithHyderabad Microservices Incident Corpus",
+  "description": "Realistic historical production incidents, failed remediation attempts, and verified post-mortem resolutions across core microservices.",
+  "historical_incidents": [
+    {
+      "incident_id": "INC-2026-0412",
+      "title": "Checkout API 504 Gateway Timeout & PgBouncer Connection Pool Exhaustion",
+      "affected_service": "checkout-api",
+      "severity": "SEV-1",
+      "timestamp": "2026-04-12T14:22:00Z",
+      "deploy_version": "checkout-api@v2.38.0",
+      "error_logs": "sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 10 reached, connection timed out, timeout 30.00\npsycopg2.OperationalError: FATAL: no more connections allowed (max_client_conn=200) on pgbouncer-prod-01:6432\nnginx-ingress: upstream timed out (110: Connection timed out) while reading response header from upstream checkout-api:8080",
+      "recent_context": "Traffic spiked 1.8x during flash sale 18 minutes after deploying checkout-api@v2.38.0 which added idempotency_guard.py.",
+      "confirmed_root_cause": "idempotency_guard.py opened a synchronous DB session before calling the external fraud HTTP client, holding Postgres connections idle-in-transaction for 4-12s while waiting on network I/O and saturating PgBouncer max_client_conn.",
+      "failed_attempts": [
+        "Restarted all 12 checkout-api Kubernetes pods via kubectl rollout restart — caused a 90-second thundering herd and worsened 504 rate from 38% to 74%.",
+        "Increased SQLALCHEMY_POOL_SIZE from 20 to 40 without changing PgBouncer default_pool_size — caused immediate FATAL max_client_conn errors."
+      ],
+      "applied_fix": "Reduced per-pod SQLALCHEMY_POOL_SIZE=8 and MAX_OVERFLOW=4, moved the external HTTP call outside the DB transaction block, enabled idle_in_transaction_session_timeout=5000ms on Postgres, and rolled out v2.38.1.",
+      "postmortem_note": "Never scale app-side SQLAlchemy pool size higher than (pgbouncer_max_client_conn / max_pod_replicas). Restarting pods during PgBouncer saturation triggers a connection stampede.",
+      "resolved_by": "priya.sharma@platform-sre",
+      "time_to_resolve_minutes": 47
+    },
+    {
+      "incident_id": "INC-2026-0428",
+      "title": "Billing Worker Stripe 429 Storm & Duplicate Invoice Charge Attempts",
+      "affected_service": "billing-worker",
+      "severity": "SEV-1",
+      "timestamp": "2026-04-28T03:11:00Z",
+      "deploy_version": "billing-worker@v4.12.3",
+      "error_logs": "stripe.error.RateLimitError: Request req_9x81Lp: Too many requests to Stripe API (HTTP 429)\nsqlalchemy.exc.IntegrityError: duplicate key value violates unique constraint uq_invoice_charge_attempt\ncelery.worker.strategy: Task billing.tasks.finalize_invoice[8831a] exceeded broker visibility_timeout (30s) and was redelivered",
+      "recent_context": "Monthly enterprise billing cron kicked off 14,000 PDF invoice renders alongside Stripe capture calls.",
+      "confirmed_root_cause": "PDF invoice rendering took 36-45s on large enterprise accounts, exceeding Redis broker visibility_timeout (30s) while Celery acks_late=True was enabled. Tasks were re-queued mid-flight and retried concurrently against Stripe.",
+      "failed_attempts": [
+        "Scaled billing-worker HPA from 4 to 16 replicas — quadrupled concurrent duplicate captures and caused Stripe API 429 rate-limit throttling.",
+        "Flushed Celery dead-letter queue — dropped legitimate retry metadata without stopping active re-deliveries."
+      ],
+      "applied_fix": "Raised broker visibility_timeout to 300s, moved PDF rendering to an isolated invoice-pdf-worker queue, set worker_prefetch_multiplier=1, and scaled billing-worker back down to 4 replicas.",
+      "postmortem_note": "For billing-worker 429/IntegrityError storms, NEVER scale worker replicas up first; check Redis/SQS visibility_timeout vs task p99 runtime and isolate slow PDF generation.",
+      "resolved_by": "arjun.menon@payments-eng",
+      "time_to_resolve_minutes": 62
+    },
+    {
+      "incident_id": "INC-2026-0503",
+      "title": "Checkout API Cart Deserialization 500s During Schema Rollout",
+      "affected_service": "checkout-api",
+      "severity": "SEV-2",
+      "timestamp": "2026-05-03T19:05:00Z",
+      "deploy_version": "checkout-api@v2.40.0",
+      "error_logs": "msgpack.exceptions.ExtraData: unpack(b) received extra data while decoding cart:sess:u_771920\nfastapi.exceptions.ResponseValidationError: 1 validation error for CartState: field 'currency_minor_units' missing",
+      "recent_context": "Feature flag CART_SCHEMA_VERSION=2 toggled to 50% traffic right after v2.40.0 canary.",
+      "confirmed_root_cause": "v2.40.0 wrote v2 msgpack cart envelopes to Redis keys shared with v2.39.x pods that lacked backward-compatible schema decoding.",
+      "failed_attempts": [
+        "Ran FLUSHDB on redis-cart-01 in staging test — wiped active user carts and would have caused 22% checkout abandonment in prod."
+      ],
+      "applied_fix": "Enabled CART_DUAL_READ=true flag, reverted CART_SCHEMA_VERSION=1 until 100% of pods were on v2.40.0, and let TTL expire v1 keys naturally.",
+      "postmortem_note": "Do not flush Redis cart cache on msgpack ExtraData/CartState errors; toggle CART_DUAL_READ=true and roll back CART_SCHEMA_VERSION flag first.",
+      "resolved_by": "neha.kulkarni@checkout-team",
+      "time_to_resolve_minutes": 19
+    },
+    {
+      "incident_id": "INC-2026-0519",
+      "title": "Auth Gateway Sudden 401 Spike Following IdP Key Rotation",
+      "affected_service": "auth-gateway",
+      "severity": "SEV-1",
+      "timestamp": "2026-05-19T08:40:00Z",
+      "deploy_version": "auth-gateway@v3.7.1",
+      "error_logs": "jose.exceptions.JWTError: Signature verification failed for kid='idp-2026-05-key2'\nauth_gateway.jwks_client: key id 'idp-2026-05-key2' not found in cached JWKS set (last_refreshed=2026-05-18T09:00:00Z)",
+      "recent_context": "No recent auth-gateway deployment in last 6 days; Identity Provider rotated signing keys on schedule at 08:35 UTC.",
+      "confirmed_root_cause": "auth-gateway cached JWKS keys in Redis under key idp:jwks:v1 with a 24h TTL and lacked automatic background refresh on unknown JWT kid headers.",
+      "failed_attempts": [
+        "Rolled back auth-gateway from v3.7.1 to v3.7.0 — completely ineffective because stale JWKS state lived in shared Redis key idp:jwks:v1."
+      ],
+      "applied_fix": "Deleted only the single Redis key `DEL idp:jwks:v1` (preserving active session tokens), forced JWKS reload via /internal/jwks/refresh, and shipped v3.7.2 with JWKS_REFRESH_ON_UNKNOWN_KID=true (60s cooldown).",
+      "postmortem_note": "When auth-gateway throws JWTError for an unknown kid with no recent deploy, check Redis key idp:jwks:v1 TTL before rolling back container images.",
+      "resolved_by": "rohan.desai@identity-infra",
+      "time_to_resolve_minutes": 28
+    },
+    {
+      "incident_id": "INC-2026-0602",
+      "title": "Inventory Indexer Kafka Consumer Rebalance Storm & Lag Spike",
+      "affected_service": "inventory-indexer",
+      "severity": "SEV-2",
+      "timestamp": "2026-06-02T11:14:00Z",
+      "deploy_version": "inventory-indexer@v1.19.2",
+      "error_logs": "confluent_kafka.KafkaException: CommitFailedError: Commit cannot be completed since the group has already rebalanced\nopensearchpy.exceptions.ConnectionTimeout: ReadTimeoutError(\"HTTPConnectionPool(host='opensearch-prod', port=9200): Read timed out. (read timeout=30)\")",
+      "recent_context": "v1.19.2 bumped OPENSEARCH_BULK_BATCH_SIZE from 250 to 2500 to improve throughput ahead of catalog import.",
+      "confirmed_root_cause": "2500-doc OpenSearch bulk payloads saturated OpenSearch write queues (>310s per poll loop), exceeding Kafka max.poll.interval.ms (300000ms) and kicking consumers out of the group in an endless rebalance loop.",
+      "failed_attempts": [
+        "Increased Kubernetes pod memory limit from 4Gi to 8Gi — did not stop rebalances because the issue was synchronous poll loop duration, not OOM."
+      ],
+      "applied_fix": "Reverted OPENSEARCH_BULK_BATCH_SIZE=250, set Kafka max.poll.records=100, and added a circuit-breaker pause on consumer partition when OpenSearch p95 > 5s.",
+      "postmortem_note": "Kafka CommitFailedError + OpenSearch ReadTimeout in inventory-indexer is caused by oversized bulk batches starving poll(); cut batch size to 250 and max.poll.records=100 instead of raising pod memory.",
+      "resolved_by": "vikram.nair@search-platform",
+      "time_to_resolve_minutes": 34
+    },
+    {
+      "incident_id": "INC-2026-0611",
+      "title": "Payments Ledger gRPC DEADLINE_EXCEEDED Cascading to Checkout",
+      "affected_service": "payments-ledger",
+      "severity": "SEV-1",
+      "timestamp": "2026-06-11T16:50:00Z",
+      "deploy_version": "payments-ledger@v5.4.0",
+      "error_logs": "grpc._channel._InactiveRpcError: StatusCode.DEADLINE_EXCEEDED, details='Deadline Exceeded' calling fraud-scoring-svc:9090\nenvoy.http2: received GOAWAY frame with error_code=ENHANCE_YOUR_CALM from upstream fraud-scoring-svc",
+      "recent_context": "Enabled gRPC HTTP/2 keepalive pings (GRPC_KEEPALIVE_TIME_MS=10000) in v5.4.0.",
+      "confirmed_root_cause": "Aggressive 10s HTTP/2 keepalive pings without active calls triggered Envoy ENHANCE_YOUR_CALM GOAWAY frames, tearing down pooled gRPC channels mid-RPC.",
+      "failed_attempts": [
+        "Bumped upstream checkout-api RPC timeout from 2000ms to 10000ms — caused thread starvation on checkout-api and turned a partial degradation into a sitewide outage."
+      ],
+      "applied_fix": "Set GRPC_KEEPALIVE_TIME_MS=60000 and GRPC_KEEPALIVE_PERMIT_WITHOUT_CALLS=0, kept strict 1500ms client deadline with fail-open soft-scoring fallback.",
+      "postmortem_note": "Look for GOAWAY ENHANCE_YOUR_CALM in Envoy logs before raising upstream timeouts; raising caller timeouts cascades thread exhaustion into checkout-api.",
+      "resolved_by": "ananya.rao@core-payments",
+      "time_to_resolve_minutes": 41
+    }
+  ],
+  "demo_incoming_scenarios": [
+    {
+      "scenario_id": "demo-checkout-pool",
+      "label": "Checkout API 504s + PgBouncer Timeout (Matches Historical Pattern)",
+      "incident": {
+        "title": "Checkout API 504 Spike During Evening Promo Traffic",
+        "affected_service": "checkout-api",
+        "severity": "SEV-1",
+        "timestamp": "2026-12-17T12:30:00Z",
+        "deploy_version": "checkout-api@v2.45.2",
+        "error_logs": "sqlalchemy.exc.TimeoutError: QueuePool limit of size 20 overflow 10 reached, connection timed out, timeout 30.00\npsycopg2.OperationalError: FATAL: no more connections allowed (max_client_conn=200) on pgbouncer-prod-01:6432\nnginx-ingress: 504 Gateway Time-out on POST /v2/checkout/confirm",
+        "recent_context": "Deployed checkout-api@v2.45.2 25 minutes ago adding loyalty-points sync inside checkout confirmation; 504 error rate is at 42%."
+      }
+    },
+    {
+      "scenario_id": "demo-billing-429",
+      "label": "Billing Worker Stripe 429 + Duplicate Key Errors",
+      "incident": {
+        "title": "Billing Worker Hitting Stripe 429 Rate Limits & Duplicate Charge Constraint Errors",
+        "affected_service": "billing-worker",
+        "severity": "SEV-1",
+        "timestamp": "2026-12-17T12:35:00Z",
+        "deploy_version": "billing-worker@v4.18.0",
+        "error_logs": "stripe.error.RateLimitError: Too many requests to Stripe API (HTTP 429)\nsqlalchemy.exc.IntegrityError: duplicate key value violates unique constraint uq_invoice_charge_attempt\ncelery.worker.strategy: Task billing.tasks.finalize_invoice redelivered after visibility timeout",
+        "recent_context": "Mid-day enterprise renewal batch running; on-call is considering scaling billing-worker replicas from 4 to 16."
+      }
+    },
+    {
+      "scenario_id": "demo-auth-jwks",
+      "label": "Auth Gateway 401 Wave After No Deploys",
+      "incident": {
+        "title": "Auth Gateway Rejecting Valid Bearer Tokens with 401 Signature Verification Failed",
+        "affected_service": "auth-gateway",
+        "severity": "SEV-1",
+        "timestamp": "2026-12-17T12:40:00Z",
+        "deploy_version": "auth-gateway@v3.9.0",
+        "error_logs": "jose.exceptions.JWTError: Signature verification failed for kid='idp-2026-12-key4'\nHTTP 401 Unauthorized spike across mobile & web clients (error_rate=61%)",
+        "recent_context": "Zero deploys to auth-gateway in the past 4 days. Mobile team reports newly logged-in users fail immediately."
+      }
+    }
+  ]
+}
